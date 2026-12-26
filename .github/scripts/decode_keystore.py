@@ -7,8 +7,12 @@ Priority:
    KEYSTORE_BASE64 to <runner_temp>/release.jks, verify it with keytool
    (handling PKCS12/JKS defaults, case-insensitive aliases, and trailing CRLF),
    and export resolved non-secret outputs (plus masked passwords via GITHUB_ENV).
-2. Otherwise fall back to the repository's committed debug.keystore.base64 so CI
-   builds stay consistently signed when secrets aren't configured yet.
+2. Otherwise, if debug.keystore.base64 exists in the repository, decode and
+   verify it for consistent signing.
+3. Otherwise (when neither release secrets nor debug.keystore.base64 are
+   present), reuse a cached CI keystore under <runner_temp>/sweep-ci-keystore
+   or generate a fresh PKCS12 RSA-2048 keystore with a random password and
+   signal the workflow to cache it so CI builds succeed immediately.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -344,39 +349,130 @@ def main() -> None:
         write_output("keystore_path", str(out_path))
         write_output("key_alias", resolved_alias)
         write_output("use_fallback", "false")
+        write_output("save_ci_cache", "false")
         return
 
-    # Fallback: use repository's committed debug.keystore.base64
+    # Fallback 2: repository's committed debug.keystore.base64
     if b64_secret.strip():
         print(
             "::warning::KEYSTORE_BASE64 is set, but KEYSTORE_PASSWORD is missing. "
-            "Falling back to repository debug.keystore.base64 so the build still completes."
+            "Attempting fallback signing keystore so the build still completes."
         )
     else:
         print(
             "::warning::Release keystore secrets are not configured yet. "
-            "Falling back to repository debug.keystore.base64 for consistent signing."
+            "Attempting fallback signing keystore."
         )
 
     fallback_src = repo_root / "debug.keystore.base64"
-    if not fallback_src.is_file():
-        print(
-            f"::error::Neither complete release secrets nor {fallback_src} file is available."
+    if fallback_src.is_file():
+        fallback_out = repo_root / "debug.keystore"
+        data = sanitize_and_decode_b64(
+            fallback_src.read_text(encoding="utf-8", errors="replace"),
+            "debug.keystore.base64",
         )
-        sys.exit(1)
+        fallback_out.write_bytes(data)
+        verify_keystore(fallback_out, "android", "android", "androiddebugkey")
+        print(f"Decoded and verified fallback debug.keystore ({len(data)} bytes).")
 
-    fallback_out = repo_root / "debug.keystore"
-    data = sanitize_and_decode_b64(
-        fallback_src.read_text(encoding="utf-8", errors="replace"),
-        "debug.keystore.base64",
-    )
-    fallback_out.write_bytes(data)
-    verify_keystore(fallback_out, "android", "android", "androiddebugkey")
-    print(f"Decoded and verified fallback debug.keystore ({len(data)} bytes).")
+        write_output("keystore_path", "")
+        write_output("key_alias", "androiddebugkey")
+        write_output("use_fallback", "true")
+        write_output("save_ci_cache", "false")
+        return
 
-    write_output("keystore_path", "")
-    write_output("key_alias", "androiddebugkey")
-    write_output("use_fallback", "true")
+    # Fallback 3: cached or freshly generated CI keystore under RUNNER_TEMP
+    ci_dir = runner_temp / "sweep-ci-keystore"
+    ci_ks = ci_dir / "ci-release.jks"
+    ci_pw_file = ci_dir / "ci-release.pass"
+    ci_alias = "sweep_ci"
+    save_cache = False
+
+    if ci_ks.is_file() and ci_pw_file.is_file():
+        ci_pass = ci_pw_file.read_text(encoding="utf-8").strip("\r\n")
+        resolved_alias, resolved_store_pass, resolved_key_pass = verify_keystore(
+            ci_ks, ci_pass, ci_pass, ci_alias
+        )
+        print(
+            "::warning::Neither release secrets nor debug.keystore.base64 were found. "
+            "Reused cached CI signing keystore. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, "
+            "KEY_ALIAS, and KEY_PASSWORD secrets for permanent signing across cache expirations."
+        )
+        summary_note = (
+            "### Signing Notice\n"
+            "Reused a **cached temporary CI keystore** because neither GitHub Secrets "
+            "(`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`) nor `debug.keystore.base64` were found.\n"
+            "Add those repository secrets for permanent signing that survives cache expiration.\n"
+        )
+    else:
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        ci_pass = secrets.token_urlsafe(24)
+        print(f"::add-mask::{ci_pass}", flush=True)
+        gen = _run_keytool(
+            [
+                "-genkeypair",
+                "-storetype",
+                "PKCS12",
+                "-keystore",
+                str(ci_ks),
+                "-storepass:env",
+                "SWEEP_STOREPASS",
+                "-alias",
+                ci_alias,
+                "-keypass:env",
+                "SWEEP_KEYPASS",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "10000",
+                "-dname",
+                "CN=Sweep CI,O=Sweep,C=US",
+            ],
+            {"SWEEP_STOREPASS": ci_pass, "SWEEP_KEYPASS": ci_pass},
+        )
+        if gen.returncode != 0:
+            err = (gen.stderr or gen.stdout).strip().replace("\n", " ")
+            print(f"::error::Failed to generate fallback CI keystore: {err}")
+            sys.exit(1)
+
+        ci_pw_file.write_text(ci_pass, encoding="utf-8")
+        try:
+            os.chmod(ci_pw_file, 0o600)
+            os.chmod(ci_ks, 0o600)
+        except OSError:
+            pass
+
+        resolved_alias, resolved_store_pass, resolved_key_pass = verify_keystore(
+            ci_ks, ci_pass, ci_pass, ci_alias
+        )
+        save_cache = True
+        print(
+            "::warning::Neither release secrets nor debug.keystore.base64 were found. "
+            "Generated a new temporary CI signing keystore and scheduled it to be cached. "
+            "Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets for permanent signing."
+        )
+        summary_note = (
+            "### Signing Notice\n"
+            "Generated and cached a **temporary CI keystore** because neither GitHub Secrets "
+            "(`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`) nor `debug.keystore.base64` were found.\n"
+            "GitHub Actions caches expire after 7 days of inactivity—configure repository secrets "
+            "(`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) so future updates "
+            "always install cleanly over existing builds.\n"
+        )
+
+    gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if gh_summary:
+        with open(gh_summary, "a", encoding="utf-8") as fh:
+            fh.write(summary_note)
+
+    write_masked_env("RESOLVED_KEYSTORE_PASSWORD", resolved_store_pass)
+    write_masked_env("RESOLVED_KEY_PASSWORD", resolved_key_pass)
+    write_output("keystore_path", str(ci_ks))
+    write_output("key_alias", resolved_alias)
+    write_output("use_fallback", "false")
+    write_output("save_ci_cache", "true" if save_cache else "false")
 
 
 if __name__ == "__main__":

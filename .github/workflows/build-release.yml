@@ -75,6 +75,12 @@ jobs:
         with:
           packages: 'platform-tools'
 
+      - name: Restore cached CI keystore fallback
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sweep-ci-keystore
+          key: sweep-ci-keystore-v1
+
       - name: Prepare release keystore
         id: decode_keystore
         env:
@@ -83,6 +89,13 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: python3 .github/scripts/decode_keystore.py
+
+      - name: Save CI keystore fallback to cache
+        if: steps.decode_keystore.outputs.save_ci_cache == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sweep-ci-keystore
+          key: sweep-ci-keystore-v1
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
