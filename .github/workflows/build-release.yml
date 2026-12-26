@@ -36,56 +36,9 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            OUT="${{ runner.temp }}/release.jks"
-            python3 - "$OUT" <<'PY'
-          import base64, os, re, sys
-          out_path = sys.argv[1]
-          raw = os.environ["KEYSTORE_BASE64"].strip()
-          if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
-              raw = raw[1:-1]
-          cleaned = re.sub(r"\s+", "", raw).replace("-", "+").replace("_", "/")
-          padding = len(cleaned) % 4
-          if padding:
-              cleaned += "=" * (4 - padding)
-          try:
-              data = base64.b64decode(cleaned, validate=True)
-          except Exception as exc:
-              print(f"::error::Failed to decode KEYSTORE_BASE64: {exc}")
-              sys.exit(1)
-          if not data:
-              print("::error::Decoded KEYSTORE_BASE64 is empty.")
-              sys.exit(1)
-          with open(out_path, "wb") as fh:
-              fh.write(data)
-          print(f"Decoded release keystore ({len(data)} bytes) to {out_path}")
-          PY
-            echo "keystore_path=$OUT" >> "$GITHUB_OUTPUT"
-            echo "use_fallback=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Release keystore secrets (KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_PASSWORD) not fully configured. Falling back to repository debug.keystore.base64 for consistent signing."
-            if [ ! -f "debug.keystore.base64" ]; then
-              echo "::error::Neither KEYSTORE_BASE64 secret nor debug.keystore.base64 file is available."
-              exit 1
-            fi
-            python3 - "debug.keystore" <<'PY'
-          import base64, re, sys
-          out_path = sys.argv[1]
-          with open("debug.keystore.base64", "r", encoding="utf-8") as src:
-              cleaned = re.sub(r"\s+", "", src.read()).replace("-", "+").replace("_", "/")
-          padding = len(cleaned) % 4
-          if padding:
-              cleaned += "=" * (4 - padding)
-          data = base64.b64decode(cleaned, validate=True)
-          with open(out_path, "wb") as dst:
-              dst.write(data)
-          print(f"Decoded fallback debug.keystore ({len(data)} bytes)")
-          PY
-            echo "keystore_path=" >> "$GITHUB_OUTPUT"
-            echo "use_fallback=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 .github/scripts/decode_keystore.py
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
@@ -94,7 +47,7 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ steps.decode_keystore.outputs.keystore_path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_ALIAS: ${{ steps.decode_keystore.outputs.key_alias }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: ./gradlew assembleRelease --no-daemon

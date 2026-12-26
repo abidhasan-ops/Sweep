@@ -43,10 +43,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.privilege.AccessMode
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.service.AccessibilityQueueState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InfoBadge
 import com.example.ui.components.ScanProgressBanner
+import com.example.ui.components.ScanStatusBanner
 import com.example.viewmodel.ToolsUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,6 +64,7 @@ fun AppCleanerScreen(
     onCleanDirect: () -> Unit,
     onStartAccessibility: () -> Unit,
     onCancelAccessibility: () -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
 ) {
     val isRoot = activeMode is AccessMode.Root
     val selected = uiState.appCaches.filter { it.selected }
@@ -160,6 +164,16 @@ fun AppCleanerScreen(
 
             item { ScanProgressBanner(progress = uiState.activeProgress) }
 
+            if (uiState.appCacheStatus != null && !uiState.activeProgress.isScanning) {
+                item {
+                    ScanStatusBanner(
+                        status = uiState.appCacheStatus,
+                        onOpenPermission = onOpenPermission,
+                        onRetry = onScan,
+                    )
+                }
+            }
+
             item {
                 AnimatedVisibility(visible = accessibilityQueue.isActive) {
                     Card(
@@ -199,12 +213,12 @@ fun AppCleanerScreen(
                 }
             }
 
-            if (uiState.appCacheScanned && uiState.appCaches.isEmpty() && !uiState.activeProgress.isScanning) {
+            if (uiState.appCacheScanned && uiState.appCaches.isEmpty() && !uiState.activeProgress.isScanning && uiState.appCacheStatus is ScanResult.Success) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Rounded.CleaningServices,
                         title = "All caches clean",
-                        description = "No significant expendable app caches were found. Grant Usage Access for exact system stats.",
+                        description = "No significant expendable app caches were found.",
                     )
                 }
             }

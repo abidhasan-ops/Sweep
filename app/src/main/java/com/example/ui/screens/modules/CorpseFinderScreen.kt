@@ -42,10 +42,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.privilege.AccessMode
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InfoBadge
 import com.example.ui.components.ScanProgressBanner
+import com.example.ui.components.ScanStatusBanner
 import com.example.viewmodel.ToolsUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,6 +60,7 @@ fun CorpseFinderScreen(
     onScan: () -> Unit,
     onToggle: (String) -> Unit,
     onClean: () -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
 ) {
     var showConfirm by remember { mutableStateOf(false) }
     val selectedItems = uiState.corpses.filter { it.selected }
@@ -150,7 +154,17 @@ fun CorpseFinderScreen(
 
             item { ScanProgressBanner(progress = uiState.activeProgress) }
 
-            if (uiState.corpseScanned && uiState.corpses.isEmpty() && !uiState.activeProgress.isScanning) {
+            if (uiState.corpseStatus != null && !uiState.activeProgress.isScanning) {
+                item {
+                    ScanStatusBanner(
+                        status = uiState.corpseStatus,
+                        onOpenPermission = onOpenPermission,
+                        onRetry = onScan,
+                    )
+                }
+            }
+
+            if (uiState.corpseScanned && uiState.corpses.isEmpty() && !uiState.activeProgress.isScanning && uiState.corpseStatus is ScanResult.Success) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Rounded.FolderOff,

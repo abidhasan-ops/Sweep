@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.openSettings
 import com.example.scanner.ModuleId
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExclusionsScreen
@@ -115,11 +118,19 @@ fun SweepAppScaffold(
         }
     }
 
+    val context = LocalContext.current
     val navigateTop: (String) -> Unit = { route ->
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+    val onOpenPermission: (RequiredPermission) -> Unit = { perm ->
+        if (perm == RequiredPermission.ROOT_OR_SHIZUKU) {
+            navigateTop(NavRoutes.SETUP)
+        } else {
+            perm.openSettings(context)
         }
     }
 
@@ -190,6 +201,7 @@ fun SweepAppScaffold(
                             totalReclaimedBytes = totalReclaimed,
                             recentHistory = recentHistory,
                             onNavigateSetup = { navigateTop(NavRoutes.SETUP) },
+                            onOpenPermission = onOpenPermission,
                             onNavigateModule = { navController.navigate(NavRoutes.moduleRoute(it)) },
                             onRefresh = dashboardViewModel::refreshEnvironment,
                             onQuickScan = dashboardViewModel::runQuickScan,
@@ -241,6 +253,7 @@ fun SweepAppScaffold(
                             onScan = toolsViewModel::scanCorpses,
                             onToggle = toolsViewModel::toggleCorpse,
                             onClean = toolsViewModel::cleanCorpses,
+                            onOpenPermission = onOpenPermission,
                         )
                     }
 
@@ -255,6 +268,7 @@ fun SweepAppScaffold(
                             onCleanDirect = toolsViewModel::cleanAppCachesDirect,
                             onStartAccessibility = toolsViewModel::startAccessibilityCacheClean,
                             onCancelAccessibility = toolsViewModel::cancelAccessibilityClean,
+                            onOpenPermission = onOpenPermission,
                         )
                     }
 
@@ -269,6 +283,7 @@ fun SweepAppScaffold(
                             onAddFilter = toolsViewModel::addCustomFilter,
                             onToggleFilter = toolsViewModel::toggleCustomFilter,
                             onDeleteFilter = toolsViewModel::deleteCustomFilter,
+                            onOpenPermission = onOpenPermission,
                         )
                     }
 
@@ -279,6 +294,7 @@ fun SweepAppScaffold(
                             onScan = toolsViewModel::scanDuplicates,
                             onToggleFile = toolsViewModel::toggleDuplicateFile,
                             onClean = toolsViewModel::cleanDuplicates,
+                            onOpenPermission = onOpenPermission,
                         )
                     }
 
@@ -290,6 +306,7 @@ fun SweepAppScaffold(
                             onOpenPath = toolsViewModel::openAnalyzerPath,
                             onOpenFile = toolsViewModel::openFileExternal,
                             onDeleteEntry = toolsViewModel::deleteAnalyzerEntry,
+                            onOpenPermission = onOpenPermission,
                         )
                     }
 

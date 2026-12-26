@@ -1,8 +1,12 @@
 package com.example.scanner
 
+import android.os.Build
 import android.os.Environment
 import com.example.core.fs.FileOperator
+import com.example.core.fs.FileSource
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.data.repo.ExclusionRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,7 +25,22 @@ class DeduplicatorScanner(
     suspend fun scan(
         minFileSizeBytes: Long = 10_240L,
         onProgress: (path: String, fraction: Float, foundBytes: Long) -> Unit = { _, _, _ -> },
-    ): List<DuplicateCluster> = withContext(Dispatchers.IO) {
+    ): ScanResult<List<DuplicateCluster>> = withContext(Dispatchers.IO) {
+        val isStandard = fileOperator.source == FileSource.STANDARD
+        val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+        if (isStandard && !hasAllFiles) {
+            onProgress("Permission required", 1f, 0L)
+            return@withContext ScanResult.PermissionMissing(
+                permission = RequiredPermission.ALL_FILES_ACCESS,
+                message = "Grant All Files Access to scan shared media and document folders for duplicates.",
+                partialData = emptyList(),
+            )
+        }
+
         val matcher = exclusionRepository.getMatcher()
         val sdRoot = Environment.getExternalStorageDirectory().absolutePath
         val scanDirs = listOf(
@@ -35,28 +54,58 @@ class DeduplicatorScanner(
 
         // Pass 1: Collect & group by exact byte size
         val bySize = mutableMapOf<Long, MutableList<File>>()
+        val warnings = mutableListOf<String>()
+        var readableDirCount = 0
+        var lastError: Throwable? = null
+
         scanDirs.forEachIndexed { idx, dir ->
             onProgress("Pass 1 • $dir", (idx.toFloat() / scanDirs.size) * 0.45f, 0L)
             if (matcher.isPathExcluded(dir)) return@forEachIndexed
-            val entries = fileOperator.listFilesRecursive(dir, maxFiles = 2000)
-            for (entry in entries) {
-                if (entry.isDirectory || entry.sizeBytes < minFileSizeBytes) continue
-                if (matcher.isPathExcluded(entry.path)) continue
-                val f = File(entry.path)
-                if (f.exists() && f.canRead()) {
-                    bySize.getOrPut(entry.sizeBytes) { mutableListOf() }.add(f)
+            try {
+                if (isStandard) {
+                    val f = File(dir)
+                    if (!f.exists()) return@forEachIndexed
+                    if (!f.canRead() || f.listFiles() == null) {
+                        warnings.add("Permission denied reading $dir")
+                        return@forEachIndexed
+                    }
+                    readableDirCount++
+                } else {
+                    readableDirCount++
                 }
+                val entries = fileOperator.listFilesRecursive(dir, maxFiles = 2000)
+                for (entry in entries) {
+                    if (entry.isDirectory || entry.sizeBytes < minFileSizeBytes) continue
+                    if (matcher.isPathExcluded(entry.path)) continue
+                    val f = File(entry.path)
+                    if (f.exists() && f.canRead()) {
+                        bySize.getOrPut(entry.sizeBytes) { mutableListOf() }.add(f)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                warnings.add("Failed scanning $dir: ${e.message ?: e::class.java.simpleName}")
             }
+        }
+
+        if (readableDirCount == 0 && warnings.isNotEmpty()) {
+            onProgress("Error", 1f, 0L)
+            return@withContext ScanResult.Error(
+                message = warnings.first(),
+                cause = lastError,
+                partialData = emptyList(),
+            )
         }
 
         val sizeCandidates = bySize.values.filter { it.size > 1 }
         if (sizeCandidates.isEmpty()) {
             onProgress("Done", 1f, 0L)
-            return@withContext emptyList()
+            return@withContext ScanResult.Success(data = emptyList(), warnings = warnings)
         }
 
         // Pass 2a: Partial 64KB head/tail SHA-256 hash
         val partialBuckets = mutableMapOf<String, MutableList<File>>()
+        var hashFailures = 0
         sizeCandidates.forEachIndexed { idx, group ->
             onProgress(
                 "Pass 2 • Partial hash (${group.first().name})",
@@ -65,7 +114,11 @@ class DeduplicatorScanner(
             )
             val size = group.first().length()
             for (f in group) {
-                val partial = Formatters.partialSha256(f) ?: continue
+                val partial = Formatters.partialSha256(f)
+                if (partial == null) {
+                    hashFailures++
+                    continue
+                }
                 partialBuckets.getOrPut("$size:$partial") { mutableListOf() }.add(f)
             }
         }
@@ -83,7 +136,11 @@ class DeduplicatorScanner(
             )
             val byFullHash = mutableMapOf<String, MutableList<File>>()
             for (f in group) {
-                val hash = Formatters.fullSha256(f) ?: continue
+                val hash = Formatters.fullSha256(f)
+                if (hash == null) {
+                    hashFailures++
+                    continue
+                }
                 byFullHash.getOrPut(hash) { mutableListOf() }.add(f)
             }
             for ((hash, files) in byFullHash) {
@@ -109,8 +166,15 @@ class DeduplicatorScanner(
             }
         }
 
+        if (hashFailures > 0) {
+            warnings.add("Skipped $hashFailures unreadable files during hashing.")
+        }
+
         onProgress("Done", 1f, reclaimable)
-        clusters.sortedByDescending { it.totalDuplicateBytes }
+        ScanResult.Success(
+            data = clusters.sortedByDescending { it.totalDuplicateBytes },
+            warnings = warnings,
+        )
     }
 
     suspend fun clean(clusters: List<DuplicateCluster>): Pair<Int, Long> {

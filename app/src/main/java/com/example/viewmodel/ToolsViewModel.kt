@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.core.privilege.AccessMode
 import com.example.core.utils.Formatters
+import com.example.core.utils.ScanResult
 import com.example.data.db.CustomFilterEntity
 import com.example.data.prefs.SweepSettings
 import com.example.scanner.AnalyzerSnapshot
@@ -42,17 +43,22 @@ data class ToolsUiState(
     // CorpseFinder
     val corpses: List<CorpseItem> = emptyList(),
     val corpseScanned: Boolean = false,
+    val corpseStatus: ScanResult<List<CorpseItem>>? = null,
     // AppCleaner
     val appCaches: List<AppCacheItem> = emptyList(),
     val appCacheScanned: Boolean = false,
+    val appCacheStatus: ScanResult<List<AppCacheItem>>? = null,
     // SystemCleaner
     val junkItems: List<JunkItem> = emptyList(),
     val systemScanned: Boolean = false,
+    val systemStatus: ScanResult<List<JunkItem>>? = null,
     // Deduplicator
     val duplicateClusters: List<DuplicateCluster> = emptyList(),
     val dupeScanned: Boolean = false,
+    val dupeStatus: ScanResult<List<DuplicateCluster>>? = null,
     // StorageAnalyzer
     val analyzerSnapshot: AnalyzerSnapshot? = null,
+    val analyzerStatus: ScanResult<AnalyzerSnapshot>? = null,
     val analyzerLoading: Boolean = false,
     // AppControl
     val managedApps: List<ManagedApp> = emptyList(),
@@ -63,6 +69,7 @@ data class ToolsUiState(
     // MediaSqueezer
     val mediaImages: List<MediaImageItem> = emptyList(),
     val mediaScanned: Boolean = false,
+    val mediaScanning: Boolean = false,
     val mediaQuality: Int = 80,
     val mediaMinSizeMb: Int = 2,
     val mediaMaxDim: Int = 2560,
@@ -105,13 +112,14 @@ class ToolsViewModel(
     fun scanCorpses() {
         viewModelScope.launch {
             _uiState.update { it.copy(activeProgress = ScanProgress(true, "CorpseFinder", "Preparing...", 0f)) }
-            val items = container.corpseFinderScanner.scan { path, frac, found ->
+            val result = container.corpseFinderScanner.scan { path, frac, found ->
                 _uiState.update { it.copy(activeProgress = ScanProgress(true, "CorpseFinder", path, frac, found)) }
             }
             _uiState.update {
                 it.copy(
-                    corpses = items,
+                    corpses = result.valueOrNull().orEmpty(),
                     corpseScanned = true,
+                    corpseStatus = result,
                     activeProgress = ScanProgress(),
                 )
             }
@@ -126,12 +134,22 @@ class ToolsViewModel(
 
     fun cleanCorpses() {
         viewModelScope.launch {
-            val (count, bytes) = container.corpseFinderScanner.clean(_uiState.value.corpses)
-            container.filterRepository.recordCleanup("corpse_finder", activeMode.value.id, count, bytes)
+            val outcome = container.corpseFinderScanner.clean(_uiState.value.corpses)
+            container.filterRepository.recordCleanup(
+                "corpse_finder",
+                activeMode.value.id,
+                outcome.deletedCount,
+                outcome.reclaimedBytes,
+            )
+            val msg = if (outcome.failedCount > 0) {
+                "Removed ${outcome.deletedCount} folders (${Formatters.formatBytes(outcome.reclaimedBytes)}); ${outcome.failedCount} failed."
+            } else {
+                "Removed ${outcome.deletedCount} orphaned folders (${Formatters.formatBytes(outcome.reclaimedBytes)})."
+            }
             _uiState.update {
                 it.copy(
-                    corpses = it.corpses.filterNot { c -> c.selected },
-                    statusMessage = "Removed $count orphaned folders (${Formatters.formatBytes(bytes)}).",
+                    corpses = it.corpses.filterNot { c -> c.path in outcome.deletedKeys },
+                    statusMessage = msg,
                 )
             }
         }
@@ -141,13 +159,14 @@ class ToolsViewModel(
     fun scanAppCaches() {
         viewModelScope.launch {
             _uiState.update { it.copy(activeProgress = ScanProgress(true, "AppCleaner", "Querying packages...", 0f)) }
-            val items = container.appCleanerScanner.scan(settings.value.includeSystemAppsCache) { path, frac, found ->
+            val result = container.appCleanerScanner.scan(settings.value.includeSystemAppsCache) { path, frac, found ->
                 _uiState.update { it.copy(activeProgress = ScanProgress(true, "AppCleaner", path, frac, found)) }
             }
             _uiState.update {
                 it.copy(
-                    appCaches = items,
+                    appCaches = result.valueOrNull().orEmpty(),
                     appCacheScanned = true,
+                    appCacheStatus = result,
                     activeProgress = ScanProgress(),
                 )
             }
@@ -162,12 +181,22 @@ class ToolsViewModel(
 
     fun cleanAppCachesDirect() {
         viewModelScope.launch {
-            val (count, bytes) = container.appCleanerScanner.cleanDirect(_uiState.value.appCaches)
-            container.filterRepository.recordCleanup("app_cleaner", activeMode.value.id, count, bytes)
+            val outcome = container.appCleanerScanner.cleanDirect(_uiState.value.appCaches)
+            container.filterRepository.recordCleanup(
+                "app_cleaner",
+                activeMode.value.id,
+                outcome.deletedCount,
+                outcome.reclaimedBytes,
+            )
+            val msg = if (outcome.failedCount > 0) {
+                "Cleared ${outcome.deletedCount} app caches (${Formatters.formatBytes(outcome.reclaimedBytes)}); ${outcome.failedCount} failed."
+            } else {
+                "Cleared ${outcome.deletedCount} app caches (${Formatters.formatBytes(outcome.reclaimedBytes)})."
+            }
             _uiState.update {
                 it.copy(
-                    appCaches = it.appCaches.filterNot { c -> c.selected && c.externalCachePaths.isNotEmpty() },
-                    statusMessage = "Cleared $count app caches (${Formatters.formatBytes(bytes)}).",
+                    appCaches = it.appCaches.filterNot { c -> c.packageName in outcome.deletedKeys },
+                    statusMessage = msg,
                 )
             }
         }
@@ -191,13 +220,14 @@ class ToolsViewModel(
     fun scanSystemJunk() {
         viewModelScope.launch {
             _uiState.update { it.copy(activeProgress = ScanProgress(true, "SystemCleaner", "Scanning rules...", 0f)) }
-            val items = container.systemCleanerScanner.scan { path, frac, found ->
+            val result = container.systemCleanerScanner.scan { path, frac, found ->
                 _uiState.update { it.copy(activeProgress = ScanProgress(true, "SystemCleaner", path, frac, found)) }
             }
             _uiState.update {
                 it.copy(
-                    junkItems = items,
+                    junkItems = result.valueOrNull().orEmpty(),
                     systemScanned = true,
+                    systemStatus = result,
                     activeProgress = ScanProgress(),
                 )
             }
@@ -212,12 +242,22 @@ class ToolsViewModel(
 
     fun cleanSystemJunk() {
         viewModelScope.launch {
-            val (count, bytes) = container.systemCleanerScanner.clean(_uiState.value.junkItems)
-            container.filterRepository.recordCleanup("system_cleaner", activeMode.value.id, count, bytes)
+            val outcome = container.systemCleanerScanner.clean(_uiState.value.junkItems)
+            container.filterRepository.recordCleanup(
+                "system_cleaner",
+                activeMode.value.id,
+                outcome.deletedCount,
+                outcome.reclaimedBytes,
+            )
+            val msg = if (outcome.failedCount > 0) {
+                "Removed ${outcome.deletedCount} junk items (${Formatters.formatBytes(outcome.reclaimedBytes)}); ${outcome.failedCount} failed."
+            } else {
+                "Removed ${outcome.deletedCount} junk items (${Formatters.formatBytes(outcome.reclaimedBytes)})."
+            }
             _uiState.update {
                 it.copy(
-                    junkItems = it.junkItems.filterNot { j -> j.selected },
-                    statusMessage = "Removed $count junk items (${Formatters.formatBytes(bytes)}).",
+                    junkItems = it.junkItems.filterNot { j -> j.path in outcome.deletedKeys },
+                    statusMessage = msg,
                 )
             }
         }
@@ -258,13 +298,14 @@ class ToolsViewModel(
     fun scanDuplicates() {
         viewModelScope.launch {
             _uiState.update { it.copy(activeProgress = ScanProgress(true, "Deduplicator", "Pass 1: Size grouping...", 0f)) }
-            val clusters = container.deduplicatorScanner.scan { path, frac, found ->
+            val result = container.deduplicatorScanner.scan { path, frac, found ->
                 _uiState.update { it.copy(activeProgress = ScanProgress(true, "Deduplicator", path, frac, found)) }
             }
             _uiState.update {
                 it.copy(
-                    duplicateClusters = clusters,
+                    duplicateClusters = result.valueOrNull().orEmpty(),
                     dupeScanned = true,
+                    dupeStatus = result,
                     activeProgress = ScanProgress(),
                 )
             }
@@ -305,8 +346,14 @@ class ToolsViewModel(
         val target = path ?: container.storageAnalyzerScanner.getDefaultRootPath()
         viewModelScope.launch {
             _uiState.update { it.copy(analyzerLoading = true) }
-            val snapshot = container.storageAnalyzerScanner.inspectDirectory(target)
-            _uiState.update { it.copy(analyzerSnapshot = snapshot, analyzerLoading = false) }
+            val result = container.storageAnalyzerScanner.inspectDirectory(target)
+            _uiState.update {
+                it.copy(
+                    analyzerSnapshot = result.valueOrNull(),
+                    analyzerStatus = result,
+                    analyzerLoading = false,
+                )
+            }
         }
     }
 
@@ -423,10 +470,19 @@ class ToolsViewModel(
 
     // --- 7. MediaSqueezer ---
     fun scanLargeMedia() {
+        if (_uiState.value.mediaScanning) return
         viewModelScope.launch {
+            _uiState.update { it.copy(mediaScanning = true) }
             val minMb = _uiState.value.mediaMinSizeMb
             val imgs = container.mediaSqueezerScanner.scan(minMb)
-            _uiState.update { it.copy(mediaImages = imgs, mediaScanned = true, estimatedSizes = emptyMap()) }
+            _uiState.update {
+                it.copy(
+                    mediaImages = imgs,
+                    mediaScanned = true,
+                    mediaScanning = false,
+                    estimatedSizes = emptyMap(),
+                )
+            }
         }
     }
 

@@ -63,12 +63,15 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.privilege.AccessMode
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.data.db.ScanHistoryEntity
 import com.example.data.prefs.SweepSettings
 import com.example.scanner.ModuleId
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.PrivilegeStatusPill
 import com.example.ui.components.ScanProgressBanner
+import com.example.ui.components.ScanStatusBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SegmentedStorageBar
 import com.example.viewmodel.DashboardUiState
@@ -81,6 +84,7 @@ fun DashboardScreen(
     totalReclaimedBytes: Long,
     recentHistory: List<ScanHistoryEntity>,
     onNavigateSetup: () -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
     onNavigateModule: (ModuleId) -> Unit,
     onRefresh: () -> Unit,
     onQuickScan: () -> Unit,
@@ -291,6 +295,19 @@ fun DashboardScreen(
                 }
             }
 
+            // Storage permission / error banner
+            if (uiState.storageStatus != null && uiState.storageStatus !is ScanResult.Success ||
+                (uiState.storageStatus is ScanResult.Success && uiState.storageStatus.warnings.isNotEmpty())
+            ) {
+                item {
+                    ScanStatusBanner(
+                        status = uiState.storageStatus,
+                        onOpenPermission = onOpenPermission,
+                        onRetry = onRefresh,
+                    )
+                }
+            }
+
             // Live Scan Progress Banner
             item {
                 ScanProgressBanner(progress = uiState.scanProgress)
@@ -329,6 +346,27 @@ fun DashboardScreen(
             // Quick Scan Results Summary
             val results = uiState.scanResults
             if (results != null) {
+                if (results.missingPermissions.isNotEmpty()) {
+                    item {
+                        ScanStatusBanner(
+                            status = ScanResult.PermissionMissing<Unit>(
+                                permission = results.missingPermissions.first(),
+                                message = "Some modules could not scan completely without additional access.",
+                                missingPermissions = results.missingPermissions,
+                            ),
+                            onOpenPermission = onOpenPermission,
+                        )
+                    }
+                }
+                if (results.errors.isNotEmpty()) {
+                    item {
+                        ScanStatusBanner(
+                            status = ScanResult.Error<Unit>(message = results.errors.joinToString("\n")),
+                            onOpenPermission = onOpenPermission,
+                            onRetry = onQuickScan,
+                        )
+                    }
+                }
                 item {
                     SectionHeader(
                         title = "Scan Summary",

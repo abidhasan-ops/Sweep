@@ -4,8 +4,11 @@ import android.os.Environment
 import com.example.core.fs.FileOperator
 import com.example.core.privilege.AccessMode
 import com.example.core.privilege.PrivilegeManager
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * StorageAnalyzer: Interactive drill-down disk explorer sorted by descending size
@@ -30,54 +33,127 @@ class StorageAnalyzerScanner(
         return roots
     }
 
-    suspend fun inspectDirectory(dirPath: String): AnalyzerSnapshot = withContext(Dispatchers.IO) {
-        val rawChildren = fileOperator.listChildren(dirPath)
-        val categories = mutableMapOf<MediaCategory, Long>()
-
-        val sizedEntries = rawChildren.map { entry ->
-            val size = if (entry.isDirectory) {
-                fileOperator.computeDirectorySize(entry.path, maxDepth = 3)
-            } else {
-                entry.sizeBytes
-            }
-            val category = if (entry.isDirectory) MediaCategory.OTHER else classifyCategory(entry.name)
-            if (!entry.isDirectory) {
-                categories[category] = (categories[category] ?: 0L) + size
-            }
-            Triple(entry, size, category)
-        }.sortedByDescending { it.second }
-
-        val totalBytes = sizedEntries.sumOf { it.second }.coerceAtLeast(1L)
-        val entries = sizedEntries.map { (entry, size, category) ->
-            AnalyzerEntry(
-                path = entry.path,
-                name = entry.name,
-                isDirectory = entry.isDirectory,
-                sizeBytes = size,
-                childCount = entry.childCount,
-                lastModifiedMs = entry.lastModifiedMs,
-                category = category,
-                fractionOfParent = (size.toFloat() / totalBytes).coerceIn(0f, 1f),
-            )
-        }
+    suspend fun inspectDirectory(dirPath: String): ScanResult<AnalyzerSnapshot> = withContext(Dispatchers.IO) {
+        val mode = privilegeManager.activeMode.value
+        val isStandard = mode is AccessMode.Standard
+        val isSharedStorage = dirPath.startsWith(getDefaultRootPath()) ||
+            dirPath.startsWith("/sdcard") ||
+            dirPath.startsWith("/storage/")
+        val isProtectedRoot = dirPath.startsWith("/data") ||
+            dirPath == "/" ||
+            dirPath.contains("/Android/data") ||
+            dirPath.contains("/Android/obb")
 
         val normalized = dirPath.trimEnd('/')
         val parent = when {
             normalized.isEmpty() -> null
-            privilegeManager.activeMode.value is AccessMode.Root -> {
+            mode is AccessMode.Root -> {
                 normalized.substringBeforeLast('/').ifEmpty { "/" }
             }
             normalized == getDefaultRootPath().trimEnd('/') -> null
             else -> normalized.substringBeforeLast('/').ifEmpty { null }
         }
-
-        AnalyzerSnapshot(
+        val emptySnapshot = AnalyzerSnapshot(
             currentPath = dirPath,
             parentPath = parent,
-            entries = entries,
-            totalBytes = sizedEntries.sumOf { it.second },
-            categoryTotals = categories,
+            entries = emptyList(),
+            totalBytes = 0L,
+            categoryTotals = emptyMap(),
         )
+
+        if (isStandard && isSharedStorage && !privilegeManager.hasAllFilesAccess()) {
+            return@withContext ScanResult.PermissionMissing(
+                permission = RequiredPermission.ALL_FILES_ACCESS,
+                message = "Grant All Files Access to browse $dirPath.",
+                partialData = emptySnapshot,
+            )
+        }
+
+        if (isStandard && isProtectedRoot) {
+            return@withContext ScanResult.PermissionMissing(
+                permission = RequiredPermission.ROOT_OR_SHIZUKU,
+                message = "Protected directory ($dirPath) requires Root or Shizuku access.",
+                partialData = emptySnapshot,
+            )
+        }
+
+        try {
+            if (isStandard) {
+                val dir = File(dirPath)
+                if (!dir.exists()) {
+                    return@withContext ScanResult.Error(
+                        message = "Directory does not exist: $dirPath",
+                        partialData = emptySnapshot,
+                    )
+                }
+                if (!dir.canRead() || dir.listFiles() == null) {
+                    return@withContext ScanResult.PermissionMissing(
+                        permission = if (isSharedStorage) RequiredPermission.ALL_FILES_ACCESS else RequiredPermission.ROOT_OR_SHIZUKU,
+                        message = "Access denied while reading $dirPath.",
+                        partialData = emptySnapshot,
+                    )
+                }
+            }
+
+            val rawChildren = fileOperator.listChildren(dirPath)
+            val categories = mutableMapOf<MediaCategory, Long>()
+            val warnings = mutableListOf<String>()
+
+            val sizedEntries = rawChildren.map { entry ->
+                val size = try {
+                    if (entry.isDirectory) {
+                        fileOperator.computeDirectorySize(entry.path, maxDepth = 3)
+                    } else {
+                        entry.sizeBytes
+                    }
+                } catch (e: Exception) {
+                    warnings.add("Could not measure ${entry.name}: ${e.message ?: e::class.java.simpleName}")
+                    entry.sizeBytes
+                }
+                val category = if (entry.isDirectory) MediaCategory.OTHER else classifyCategory(entry.name)
+                if (!entry.isDirectory) {
+                    categories[category] = (categories[category] ?: 0L) + size
+                }
+                Triple(entry, size, category)
+            }.sortedByDescending { it.second }
+
+            val totalBytes = sizedEntries.sumOf { it.second }.coerceAtLeast(1L)
+            val entries = sizedEntries.map { (entry, size, category) ->
+                AnalyzerEntry(
+                    path = entry.path,
+                    name = entry.name,
+                    isDirectory = entry.isDirectory,
+                    sizeBytes = size,
+                    childCount = entry.childCount,
+                    lastModifiedMs = entry.lastModifiedMs,
+                    category = category,
+                    fractionOfParent = (size.toFloat() / totalBytes).coerceIn(0f, 1f),
+                )
+            }
+
+            ScanResult.Success(
+                data = AnalyzerSnapshot(
+                    currentPath = dirPath,
+                    parentPath = parent,
+                    entries = entries,
+                    totalBytes = sizedEntries.sumOf { it.second },
+                    categoryTotals = categories,
+                ),
+                warnings = warnings,
+            )
+        } catch (se: SecurityException) {
+            ScanResult.PermissionMissing(
+                permission = if (isSharedStorage) RequiredPermission.ALL_FILES_ACCESS else RequiredPermission.ROOT_OR_SHIZUKU,
+                message = "Permission denied for $dirPath: ${se.message ?: "SecurityException"}",
+                partialData = emptySnapshot,
+            )
+        } catch (e: Exception) {
+            ScanResult.Error(
+                message = "Failed to inspect $dirPath: ${e.message ?: e::class.java.simpleName}",
+                cause = e,
+                partialData = emptySnapshot,
+            )
+        }
     }
 
     suspend fun deleteEntry(path: String): Boolean = fileOperator.delete(path)

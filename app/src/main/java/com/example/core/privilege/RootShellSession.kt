@@ -59,19 +59,40 @@ class RootShellSession {
 
     suspend fun testRootAccess(): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
         val suPath = findSuBinary() ?: return@withContext Pair(false, null)
+        var p: Process? = null
         try {
-            val p = ProcessBuilder(suPath, "-c", "id")
+            p = ProcessBuilder(suPath, "-c", "id")
                 .redirectErrorStream(true)
                 .start()
-            val output = p.inputStream.bufferedReader().readText()
-            val finished = p.waitFor(4, TimeUnit.SECONDS)
+            val proc = p
+            val outputBuilder = StringBuilder()
+            val readerThread = Thread {
+                try {
+                    proc.inputStream.bufferedReader().use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            outputBuilder.append(line).append('\n')
+                            line = reader.readLine()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            val finished = proc.waitFor(4, TimeUnit.SECONDS)
             if (!finished) {
-                p.destroyForcibly()
+                proc.destroyForcibly()
+                readerThread.join(250L)
                 return@withContext Pair(false, suPath)
             }
-            val granted = p.exitValue() == 0 && output.contains("uid=0")
+            readerThread.join(500L)
+            val granted = proc.exitValue() == 0 && outputBuilder.toString().contains("uid=0")
             Pair(granted, suPath)
         } catch (_: Exception) {
+            try {
+                p?.destroyForcibly()
+            } catch (_: Exception) {
+            }
             Pair(false, suPath)
         }
     }
@@ -120,6 +141,7 @@ class RootShellSession {
                 if (!ensureOpenLocked(suPath)) {
                     return@withLock ShellResult(-1, emptyList(), listOf("Failed to start persistent su shell"))
                 }
+                val activeProcess = process ?: return@withLock ShellResult(-1, emptyList(), listOf("Shell process missing"))
                 val writer = stdin ?: return@withLock ShellResult(-1, emptyList(), listOf("No stdin"))
                 val outReader = stdout ?: return@withLock ShellResult(-1, emptyList(), listOf("No stdout"))
                 val errReader = stderr
@@ -134,20 +156,62 @@ class RootShellSession {
 
                     val outLines = mutableListOf<String>()
                     val errLines = mutableListOf<String>()
-                    val deadline = System.currentTimeMillis() + timeoutMs
+                    val effectiveTimeout = timeoutMs.coerceAtLeast(100L)
+                    val deadline = System.currentTimeMillis() + effectiveTimeout
                     var exitCode = -1
+                    var finished = false
+                    var processExited = false
 
                     while (System.currentTimeMillis() < deadline) {
-                        if (errReader != null && errReader.ready()) {
-                            val errLine = errReader.readLine()
-                            if (errLine != null) errLines.add(errLine)
+                        var didRead = false
+                        while (errReader != null && errReader.ready()) {
+                            val errLine = errReader.readLine() ?: break
+                            errLines.add(errLine)
+                            didRead = true
                         }
-                        val line = outReader.readLine() ?: break
-                        if (line.startsWith("$token:")) {
-                            exitCode = line.substringAfter("$token:").trim().toIntOrNull() ?: 0
+                        while (outReader.ready()) {
+                            val line = outReader.readLine()
+                            if (line == null) {
+                                processExited = true
+                                break
+                            }
+                            didRead = true
+                            if (line.startsWith("$token:")) {
+                                exitCode = line.substringAfter("$token:").trim().toIntOrNull() ?: 0
+                                finished = true
+                                break
+                            } else {
+                                outLines.add(line)
+                            }
+                        }
+                        if (finished || processExited) break
+
+                        val alive = try {
+                            activeProcess.exitValue()
+                            false
+                        } catch (_: IllegalThreadStateException) {
+                            true
+                        }
+                        if (!alive) {
+                            // Give buffers one final non-blocking drain after process exit
+                            while (outReader.ready()) {
+                                val line = outReader.readLine() ?: break
+                                if (line.startsWith("$token:")) {
+                                    exitCode = line.substringAfter("$token:").trim().toIntOrNull() ?: 0
+                                    finished = true
+                                    break
+                                } else {
+                                    outLines.add(line)
+                                }
+                            }
+                            processExited = !finished
                             break
-                        } else {
-                            outLines.add(line)
+                        }
+
+                        if (!didRead) {
+                            val remaining = deadline - System.currentTimeMillis()
+                            if (remaining <= 0L) break
+                            Thread.sleep(minOf(10L, remaining))
                         }
                     }
 
@@ -155,6 +219,18 @@ class RootShellSession {
                     while (errReader != null && errReader.ready()) {
                         val errLine = errReader.readLine() ?: break
                         errLines.add(errLine)
+                    }
+
+                    if (!finished) {
+                        // Kill hung/broken shell so subsequent commands never see stale sentinel/output
+                        closeLocked()
+                        val reason = if (processExited) {
+                            "Root shell exited unexpectedly before command completed"
+                        } else {
+                            "Root command timed out after ${effectiveTimeout}ms"
+                        }
+                        errLines.add(reason)
+                        return@withLock ShellResult(-1, outLines, errLines)
                     }
 
                     ShellResult(exitCode, outLines, errLines)

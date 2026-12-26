@@ -28,15 +28,24 @@ data class StorageOverview(
 
 object StorageStatsHelper {
 
-    suspend fun queryOverview(context: Context, hasUsageAccess: Boolean): StorageOverview =
+    suspend fun queryOverview(context: Context, hasUsageAccess: Boolean): ScanResult<StorageOverview> =
         withContext(Dispatchers.IO) {
-            val stat = StatFs(Environment.getDataDirectory().path)
+            val stat = try {
+                StatFs(Environment.getDataDirectory().path)
+            } catch (e: Exception) {
+                return@withContext ScanResult.Error(
+                    message = "Unable to read storage partition stats: ${e.message ?: e::class.java.simpleName}",
+                    cause = e,
+                )
+            }
+
             var totalBytes = stat.totalBytes
             var freeBytes = stat.availableBytes
-
             var appsBytes = 0L
             var cacheBytes = 0L
             var exact = false
+            var permissionDeniedBySystem = false
+            val warnings = mutableListOf<String>()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
@@ -47,6 +56,7 @@ object StorageStatsHelper {
                     if (hasUsageAccess) {
                         val pm = context.packageManager
                         val packages = pm.getInstalledPackages(0)
+                        var pkgFailures = 0
                         for (pkg in packages) {
                             try {
                                 val stats = ssm.queryStatsForPackage(
@@ -54,22 +64,38 @@ object StorageStatsHelper {
                                     pkg.packageName,
                                     Process.myUserHandle(),
                                 )
-                                appsBytes += stats.appBytes + stats.dataBytes
+                                val nonCacheData = (stats.dataBytes - stats.cacheBytes).coerceAtLeast(0L)
+                                appsBytes += stats.appBytes + nonCacheData
                                 cacheBytes += stats.cacheBytes
+                            } catch (se: SecurityException) {
+                                permissionDeniedBySystem = true
+                                break
                             } catch (_: Exception) {
+                                pkgFailures++
                             }
                         }
-                        exact = true
+                        if (!permissionDeniedBySystem) {
+                            exact = true
+                            if (pkgFailures > 0) {
+                                warnings.add("Skipped $pkgFailures packages whose storage stats could not be read.")
+                            }
+                        }
                     }
-                } catch (_: Exception) {
+                } catch (se: SecurityException) {
+                    permissionDeniedBySystem = true
+                } catch (e: Exception) {
+                    warnings.add("StorageStatsManager error: ${e.message ?: e::class.java.simpleName}")
                 }
             }
 
-            val mediaBytes = queryMediaStoreBytes(context)
-            val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
-            val systemBytes = (usedBytes - appsBytes - mediaBytes).coerceAtLeast(0L)
+            val (mediaBytes, mediaError) = queryMediaStoreBytes(context)
+            if (mediaError != null) {
+                warnings.add(mediaError)
+            }
 
-            StorageOverview(
+            val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
+            val systemBytes = (usedBytes - appsBytes - cacheBytes - mediaBytes).coerceAtLeast(0L)
+            val overview = StorageOverview(
                 totalBytes = totalBytes,
                 freeBytes = freeBytes,
                 usedBytes = usedBytes,
@@ -79,10 +105,21 @@ object StorageStatsHelper {
                 systemBytes = systemBytes,
                 hasExactStats = exact,
             )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (!hasUsageAccess || permissionDeniedBySystem)) {
+                ScanResult.PermissionMissing(
+                    permission = RequiredPermission.USAGE_ACCESS,
+                    message = "Grant Usage Access to display exact app and cache sizes.",
+                    partialData = overview,
+                )
+            } else {
+                ScanResult.Success(data = overview, warnings = warnings)
+            }
         }
 
-    private fun queryMediaStoreBytes(context: Context): Long {
+    private fun queryMediaStoreBytes(context: Context): Pair<Long, String?> {
         var total = 0L
+        var errorMsg: String? = null
         val uris = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -99,17 +136,25 @@ object StorageStatsHelper {
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                errorMsg = "MediaStore query failed: ${e.message ?: e::class.java.simpleName}"
             }
         }
-        return total
+        return total to errorMsg
     }
 
     fun getAppStorageStats(
         context: Context,
         packageName: String,
     ): Triple<Long, Long, Long> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return Triple(0L, 0L, 0L)
+        return getAppStorageStatsResult(context, packageName).getOrDefault(Triple(0L, 0L, 0L))
+    }
+
+    fun getAppStorageStatsResult(
+        context: Context,
+        packageName: String,
+    ): Result<Triple<Long, Long, Long>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return Result.success(Triple(0L, 0L, 0L))
         return try {
             val ssm = context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
             val stats = ssm.queryStatsForPackage(
@@ -117,9 +162,9 @@ object StorageStatsHelper {
                 packageName,
                 Process.myUserHandle(),
             )
-            Triple(stats.appBytes, stats.dataBytes, stats.cacheBytes)
-        } catch (_: Exception) {
-            Triple(0L, 0L, 0L)
+            Result.success(Triple(stats.appBytes, stats.dataBytes, stats.cacheBytes))
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

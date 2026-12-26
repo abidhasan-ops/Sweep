@@ -3,7 +3,10 @@ package com.example.core.privilege
 import android.content.Context
 import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
 /**
@@ -113,33 +116,64 @@ class ShizukuBridge(private val context: Context) {
      * Note: `Shizuku.newProcess` is marked private in newer Shizuku stubs, so we invoke it
      * defensively via reflection while maintaining clean error reporting.
      */
-    suspend fun exec(command: String): ShellResult = withContext(Dispatchers.IO) {
-        if (!isRunning() || !isPermissionGranted()) {
-            return@withContext ShellResult(-1, emptyList(), listOf("Shizuku is not ready or permission denied"))
-        }
-        try {
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java,
-            )
-            method.isAccessible = true
-            val proc = method.invoke(
-                null,
-                arrayOf("sh", "-c", command),
-                null,
-                null,
-            ) as? Process ?: return@withContext ShellResult(-1, emptyList(), listOf("Shizuku returned null process"))
+    suspend fun exec(command: String, timeoutMs: Long = 15_000L): ShellResult =
+        withContext(Dispatchers.IO) {
+            if (!isRunning() || !isPermissionGranted()) {
+                return@withContext ShellResult(-1, emptyList(), listOf("Shizuku is not ready or permission denied"))
+            }
+            var proc: Process? = null
+            try {
+                val method = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess",
+                    Array<String>::class.java,
+                    Array<String>::class.java,
+                    String::class.java,
+                )
+                method.isAccessible = true
+                proc = method.invoke(
+                    null,
+                    arrayOf("sh", "-c", command),
+                    null,
+                    null,
+                ) as? Process ?: return@withContext ShellResult(-1, emptyList(), listOf("Shizuku returned null process"))
 
-            val out = proc.inputStream.bufferedReader().readLines()
-            val err = proc.errorStream.bufferedReader().readLines()
-            val code = proc.waitFor()
-            ShellResult(code, out, err)
-        } catch (t: Throwable) {
-            ShellResult(-1, emptyList(), listOf(t.message ?: "Shizuku exec failed"))
+                val activeProc = proc
+                val result = withTimeoutOrNull(timeoutMs.coerceAtLeast(500L)) {
+                    coroutineScope {
+                        val outDeferred = async(Dispatchers.IO) {
+                            try {
+                                activeProc.inputStream.bufferedReader().use { it.readLines() }
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        }
+                        val errDeferred = async(Dispatchers.IO) {
+                            try {
+                                activeProc.errorStream.bufferedReader().use { it.readLines() }
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        }
+                        val code = activeProc.waitFor()
+                        ShellResult(code, outDeferred.await(), errDeferred.await())
+                    }
+                }
+
+                result ?: run {
+                    try {
+                        activeProc.destroyForcibly()
+                    } catch (_: Throwable) {
+                    }
+                    ShellResult(-1, emptyList(), listOf("Shizuku command timed out after ${timeoutMs}ms"))
+                }
+            } catch (t: Throwable) {
+                try {
+                    proc?.destroyForcibly()
+                } catch (_: Throwable) {
+                }
+                ShellResult(-1, emptyList(), listOf(t.message ?: "Shizuku exec failed"))
+            }
         }
-    }
 
     companion object {
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"

@@ -49,15 +49,16 @@ class MaintenanceWorker(
             )
         } else if (scanResults.totalReclaimableBytes > 0L) {
             // In Non-Root mode, clean accessible files silently & notify for Accessibility cache clearing
-            val (cCount, cBytes) = container.scannerEngine.corpseFinder.clean(scanResults.corpses)
-            val (sCount, sBytes) = container.scannerEngine.systemCleaner.clean(scanResults.junkItems)
+            val cOutcome = container.scannerEngine.corpseFinder.clean(scanResults.corpses)
+            val sOutcome = container.scannerEngine.systemCleaner.clean(scanResults.junkItems)
             val cacheBytes = scanResults.appCaches.sumOf { it.cacheBytes }
-            val cleanedBytes = cBytes + sBytes
-            if (cCount + sCount > 0) {
+            val cleanedCount = cOutcome.deletedCount + sOutcome.deletedCount
+            val cleanedBytes = cOutcome.reclaimedBytes + sOutcome.reclaimedBytes
+            if (cleanedCount > 0) {
                 container.filterRepository.recordCleanup(
                     moduleId = "scheduled_non_root",
                     modeUsed = container.privilegeManager.activeMode.value.id,
-                    itemsCleaned = cCount + sCount,
+                    itemsCleaned = cleanedCount,
                     bytesReclaimed = cleanedBytes,
                 )
             }
@@ -70,6 +71,17 @@ class MaintenanceWorker(
                 context = applicationContext,
                 title = applicationContext.getString(R.string.notification_clean_title),
                 body = msg,
+            )
+        } else if (scanResults.missingPermissions.isNotEmpty() || scanResults.errors.isNotEmpty()) {
+            val body = if (scanResults.missingPermissions.isNotEmpty()) {
+                "Grant ${scanResults.missingPermissions.joinToString(", ") { it.label }} in Sweep so scheduled scans can run."
+            } else {
+                scanResults.errors.first()
+            }
+            showNotification(
+                context = applicationContext,
+                title = "Sweep scan needs attention",
+                body = body,
             )
         }
 

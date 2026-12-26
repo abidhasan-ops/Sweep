@@ -41,10 +41,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InfoBadge
 import com.example.ui.components.ScanProgressBanner
+import com.example.ui.components.ScanStatusBanner
 import com.example.viewmodel.ToolsUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,6 +58,7 @@ fun DeduplicatorScreen(
     onScan: () -> Unit,
     onToggleFile: (String, String) -> Unit,
     onClean: () -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
 ) {
     var showConfirm by remember { mutableStateOf(false) }
     val selectedCount = uiState.duplicateClusters.sumOf { c -> c.files.count { !it.isOriginal && it.selected } }
@@ -126,7 +130,17 @@ fun DeduplicatorScreen(
 
             item { ScanProgressBanner(progress = uiState.activeProgress) }
 
-            if (uiState.dupeScanned && uiState.duplicateClusters.isEmpty() && !uiState.activeProgress.isScanning) {
+            if (uiState.dupeStatus != null && !uiState.activeProgress.isScanning) {
+                item {
+                    ScanStatusBanner(
+                        status = uiState.dupeStatus,
+                        onOpenPermission = onOpenPermission,
+                        onRetry = onScan,
+                    )
+                }
+            }
+
+            if (uiState.dupeScanned && uiState.duplicateClusters.isEmpty() && !uiState.activeProgress.isScanning && uiState.dupeStatus is ScanResult.Success) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Rounded.ContentCopy,

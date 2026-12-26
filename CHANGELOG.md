@@ -5,6 +5,32 @@ All notable changes to **Sweep** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- **Structured Scan Status (`ScanResult`) & Permission Helper (`core/utils/ScanResult.kt`)**
+  - Replaced silent empty-list fallbacks across `StorageStatsHelper`, `StorageAnalyzerScanner`, `AppCleanerScanner`, `CorpseFinderScanner`, `SystemCleanerScanner`, `DeduplicatorScanner`, and `MasterScannerEngine` with explicit `Success`, `PermissionMissing`, and `Error` outcomes (plus non-fatal `warnings`).
+  - Added reusable `ScanStatusBanner` with direct **Grant / Open Settings**, **Open Setup**, and **Retry** actions across Dashboard and all 5 scanner module screens.
+  - Added `RequiredPermission.createSettingsIntent()` / `openSettings()` with safe OEM intent fallbacks.
+  - Added scheduled-scan notification alerts in `MaintenanceWorker` when missing permissions or errors block cleanup.
+- **About & Version Card** in **Setup & Settings** displaying `BuildConfig.VERSION_NAME`, `VERSION_CODE`, active Android API level, and privacy summary.
+- **Automatic Media Loading**: Added `LaunchedEffect` auto-scan on entry to `MediaSqueezerScreen` with active scanning indicator and `mediaScanning` guard (verified auto-load already active on `StorageAnalyzerScreen`, `AppControlScreen`, and `SwiperScreen`).
+
+### Security & Hardening
+- **`RootShellSession`**: Enforced strict `timeoutMs` handling in both `testRootAccess()` and `exec()` using non-blocking `ready()` polling and process-liveness checks; hung or unexpectedly exited shells are now killed and reset via `closeLocked()` with explicit error reporting.
+- **`ShizukuBridge`**: Added timeout protection (`15s` default) and concurrent stdout/stderr coroutine draining (`async` + `withTimeoutOrNull` + `destroyForcibly()`) to eliminate pipe buffer deadlocks.
+- **`AppControlScanner`**: Validated package names against strict Android package regex and shell-quoted all arguments with `RootShellSession.quote()` before invoking `pm`/`am` commands.
+- **`CacheCleanerAccessibilityService`**: Upgraded matching from exact English strings to case-insensitive multilingual labels (15+ languages) plus resource view-ID fallbacks, with explicit exclusion lists preventing accidental taps on **Clear storage**, **Clear data**, **Uninstall**, or **Force stop**.
+
+### Fixed
+- **Release CI Keystore Decoding**: Added `.github/scripts/decode_keystore.py` with base64 sanitization, `keytool` verification, alias auto-detection, safe diagnostics, and fallback to repo `debug.keystore.base64`; added blank env-var guards in `app/build.gradle.kts`.
+- **Dashboard Performance & Accuracy**: Prevented redundant `su -c id` probes on unrelated DataStore setting updates and stopped showing `"Everything looks spotless."` when permissions are missing or scan errors occur.
+- **Deprecation Cleanup**: Resolved deprecation warnings in `PrivilegeManager`, `MediaSqueezerScanner` (`TAG_PHOTOGRAPHIC_SENSITIVITY`), `StorageAnalyzerScreen` (`Icons.AutoMirrored.Rounded.OpenInNew`), and removed unused imports in `FileOperator`.
+
+### Changed
+- Bumped `versionName` to `1.1.0` and default local `versionCode` to `2` (CI continues to auto-increment via `GITHUB_RUN_NUMBER`).
+- Documented SDK compatibility requirement: `androidx.core:core-ktx:1.18.0` requires `minCompileSdk=36`; `compileSdk`/`targetSdk` remain at `37` matching the environment's installed SDK platform and AGP `9.1.1`.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

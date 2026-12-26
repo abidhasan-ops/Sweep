@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.core.privilege.AccessMode
 import com.example.core.privilege.PrivilegeCapabilities
+import com.example.core.utils.ScanResult
 import com.example.core.utils.StorageOverview
 import com.example.core.utils.StorageStatsHelper
 import com.example.data.db.ScanHistoryEntity
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 
 data class DashboardUiState(
     val storage: StorageOverview = StorageOverview(),
+    val storageStatus: ScanResult<StorageOverview>? = null,
     val isLoadingStorage: Boolean = true,
     val scanProgress: ScanProgress = ScanProgress(),
     val scanResults: MasterScanResults? = null,
@@ -53,7 +55,9 @@ class DashboardViewModel(
     init {
         viewModelScope.launch {
             settings.collect { prefs ->
-                container.privilegeManager.setModePreference(prefs.modePreference)
+                if (prefs.modePreference != container.privilegeManager.modePreference.value) {
+                    container.privilegeManager.setModePreference(prefs.modePreference)
+                }
             }
         }
         refreshEnvironment()
@@ -63,11 +67,17 @@ class DashboardViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingStorage = true) }
             container.privilegeManager.refresh()
-            val overview = StorageStatsHelper.queryOverview(
+            val status = StorageStatsHelper.queryOverview(
                 context = context,
                 hasUsageAccess = container.privilegeManager.hasUsageAccess(),
             )
-            _uiState.update { it.copy(storage = overview, isLoadingStorage = false) }
+            _uiState.update {
+                it.copy(
+                    storage = status.valueOrNull() ?: it.storage,
+                    storageStatus = status,
+                    isLoadingStorage = false,
+                )
+            }
         }
     }
 
@@ -81,15 +91,18 @@ class DashboardViewModel(
             ) { progress ->
                 _uiState.update { it.copy(scanProgress = progress) }
             }
+            val message = when {
+                results.errors.isNotEmpty() -> results.errors.first()
+                results.missingPermissions.isNotEmpty() && results.totalItemCount == 0 ->
+                    "Scan incomplete — grant ${results.missingPermissions.joinToString(", ") { it.label }} to scan."
+                results.totalItemCount == 0 && !results.hasIssues -> "Everything looks spotless."
+                else -> null
+            }
             _uiState.update {
                 it.copy(
                     scanResults = results,
                     scanProgress = ScanProgress(isScanning = false),
-                    lastMessage = if (results.totalItemCount == 0) {
-                        "Everything looks spotless."
-                    } else {
-                        null
-                    },
+                    lastMessage = message,
                 )
             }
         }
@@ -101,7 +114,7 @@ class DashboardViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isCleaning = true) }
             val (count, bytes) = container.scannerEngine.cleanAll(current)
-            val overview = StorageStatsHelper.queryOverview(
+            val status = StorageStatsHelper.queryOverview(
                 context = context,
                 hasUsageAccess = container.privilegeManager.hasUsageAccess(),
             )
@@ -109,7 +122,8 @@ class DashboardViewModel(
                 it.copy(
                     isCleaning = false,
                     scanResults = null,
-                    storage = overview,
+                    storage = status.valueOrNull() ?: it.storage,
+                    storageStatus = status,
                     lastMessage = "Cleaned $count items (${com.example.core.utils.Formatters.formatBytes(bytes)} freed).",
                 )
             }

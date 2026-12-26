@@ -26,6 +26,15 @@ data class ScanProgress(
     val foundBytes: Long = 0L,
 )
 
+data class DeleteOutcome(
+    val deletedKeys: Set<String> = emptySet(),
+    val failedKeys: Set<String> = emptySet(),
+    val reclaimedBytes: Long = 0L,
+) {
+    val deletedCount: Int get() = deletedKeys.size
+    val failedCount: Int get() = failedKeys.size
+}
+
 data class CorpseItem(
     val path: String,
     val suspectedPackage: String,

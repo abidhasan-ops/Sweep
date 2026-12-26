@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.core.privilege.AccessMode
 import com.example.core.privilege.ModePreference
 import com.example.core.privilege.PrivilegeCapabilities
@@ -376,6 +377,40 @@ fun SetupSettingsScreen(
                             title = "Include system apps in AppCleaner",
                             checked = settings.includeSystemAppsCache,
                             onCheckedChange = onSetIncludeSystemCache,
+                        )
+                    }
+                }
+            }
+
+            // About / Version info
+            item { SectionHeader(title = "About") }
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Sweep", style = MaterialTheme.typography.titleMedium)
+                            InfoBadge(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        }
+                        Text(
+                            text = "Dual-mode Root, Shizuku & Standard storage maintenance utility.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • Local-only • Zero ads",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

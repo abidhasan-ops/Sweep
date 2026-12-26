@@ -56,10 +56,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         when (stage) {
             Stage.OPENING_APP_INFO -> {
-                val storageNode = findNodeByLabels(
-                    root,
-                    listOf("Storage & cache", "Storage and cache", "Storage"),
-                )
+                val storageNode = findStorageEntryNode(root)
                 if (storageNode != null) {
                     lastActionTimeMs = now
                     stage = Stage.WAITING_STORAGE_PAGE
@@ -68,10 +65,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
                 }
             }
             Stage.WAITING_STORAGE_PAGE -> {
-                val clearCacheNode = findNodeByLabels(
-                    root,
-                    listOf("Clear cache", "CLEAR CACHE"),
-                )
+                val clearCacheNode = findClearCacheNode(root)
                 if (clearCacheNode != null) {
                     lastActionTimeMs = now
                     if (clearCacheNode.isEnabled) {
@@ -160,19 +154,106 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
         _queueState.value = _queueState.value.copy(statusMessage = message)
     }
 
+    private fun findStorageEntryNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        // 1. Exact/substring case-insensitive matching across common locales
+        findNodeByLabels(root, STORAGE_LABELS, excludedTerms = STORAGE_EXCLUDED)?.let { return it }
+        // 2. Fallback by well-known Settings resource IDs or id substrings
+        return findNodeByViewIds(
+            root = root,
+            exactIds = STORAGE_VIEW_IDS,
+            idKeywords = listOf("storage_settings", "storage_pref", "app_storage"),
+            excludedTerms = STORAGE_EXCLUDED,
+        )
+    }
+
+    private fun findClearCacheNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        // 1. Exact/substring case-insensitive matching across common locales
+        findNodeByLabels(root, CLEAR_CACHE_LABELS, excludedTerms = CLEAR_CACHE_EXCLUDED)?.let { return it }
+        // 2. Fallback by well-known Settings resource IDs (button2 is Clear Cache in AOSP Storage Settings)
+        return findNodeByViewIds(
+            root = root,
+            exactIds = CLEAR_CACHE_VIEW_IDS,
+            idKeywords = listOf("clear_cache", "cache_button"),
+            excludedTerms = CLEAR_CACHE_EXCLUDED,
+        )
+    }
+
     private fun findNodeByLabels(
         root: AccessibilityNodeInfo,
         labels: List<String>,
+        excludedTerms: List<String>,
     ): AccessibilityNodeInfo? {
+        // First pass: exact case-insensitive match via framework lookup
         for (label in labels) {
             val matches = root.findAccessibilityNodeInfosByText(label)
-            val match = matches?.firstOrNull { node ->
-                node.text?.toString()?.equals(label, ignoreCase = true) == true ||
-                    node.contentDescription?.toString()?.equals(label, ignoreCase = true) == true
-            } ?: matches?.firstOrNull()
-            if (match != null) return match
+            val exact = matches?.firstOrNull { node ->
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val isMatch = text.equals(label, ignoreCase = true) || desc.equals(label, ignoreCase = true)
+                isMatch && !containsAny(text, excludedTerms) && !containsAny(desc, excludedTerms)
+            }
+            if (exact != null) return exact
+        }
+        // Second pass: recursive case-insensitive substring match (handles non-ASCII/OEM formatting)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 250) {
+            val node = queue.removeFirst()
+            visited++
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() || desc.isNotEmpty()) {
+                val combined = "$text $desc".lowercase()
+                if (!containsAny(combined, excludedTerms) && labels.any { combined.contains(it.lowercase()) }) {
+                    return node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::add)
+            }
         }
         return null
+    }
+
+    private fun findNodeByViewIds(
+        root: AccessibilityNodeInfo,
+        exactIds: List<String>,
+        idKeywords: List<String>,
+        excludedTerms: List<String>,
+    ): AccessibilityNodeInfo? {
+        for (id in exactIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            val candidate = nodes?.firstOrNull { node ->
+                val combined = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}".lowercase()
+                !containsAny(combined, excludedTerms)
+            }
+            if (candidate != null) return candidate
+        }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 250) {
+            val node = queue.removeFirst()
+            visited++
+            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            if (resId.isNotEmpty() && idKeywords.any { resId.contains(it) }) {
+                val combined = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}".lowercase()
+                if (!containsAny(combined, excludedTerms)) {
+                    return node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::add)
+            }
+        }
+        return null
+    }
+
+    private fun containsAny(text: String, terms: List<String>): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return terms.any { lower.contains(it.lowercase()) }
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
@@ -195,6 +276,84 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var instance: CacheCleanerAccessibilityService? = null
+
+        private val STORAGE_LABELS = listOf(
+            "Storage & cache",
+            "Storage and cache",
+            "Storage",
+            "Speicher & Cache",
+            "Speicher",
+            "Almacenamiento y caché",
+            "Almacenamiento",
+            "Stockage et cache",
+            "Stockage",
+            "Spazio di archiviazione e cache",
+            "Archiviazione",
+            "Armazenamento e cache",
+            "Armazenamento",
+            "Depolama ve önbellek",
+            "Depolama",
+            "Хранилище и кэш",
+            "Хранилище",
+            "Pamięć i pamięć podręczna",
+            "Opslag en cache",
+            "Penyimpanan & cache",
+            "التخزين وذاكرة التخزين المؤقت",
+            "存储空间和缓存",
+            "存储",
+            "ストレージとキャッシュ",
+            "ストレージ",
+            "저장용량 및 캐시",
+        )
+        private val STORAGE_EXCLUDED = listOf(
+            "clear storage",
+            "delete data",
+            "clear data",
+            "manage space",
+        )
+        private val CLEAR_CACHE_LABELS = listOf(
+            "Clear cache",
+            "Delete cache",
+            "Empty cache",
+            "Wipe cache",
+            "Cache leeren",
+            "Borrar caché",
+            "Eliminar caché",
+            "Vider le cache",
+            "Svuota cache",
+            "Limpar cache",
+            "Önbelleği temizle",
+            "Очистить кэш",
+            "Wyczyść pamięć podręczną",
+            "Cache wissen",
+            "Hapus cache",
+            "مسح ذاكرة التخزين المؤقت",
+            "清除缓存",
+            "キャッシュを削除",
+            "캐시 삭제",
+        )
+        private val CLEAR_CACHE_EXCLUDED = listOf(
+            "clear storage",
+            "clear data",
+            "clear all data",
+            "delete data",
+            "uninstall",
+            "force stop",
+            "speicher löschen",
+            "daten löschen",
+            "borrar almacenamiento",
+            "borrar datos",
+            "effacer les données",
+        )
+        private val STORAGE_VIEW_IDS = listOf(
+            "com.android.settings:id/storage_settings",
+        )
+        private val CLEAR_CACHE_VIEW_IDS = listOf(
+            "com.android.settings:id/button2",
+            "com.android.settings:id/clear_cache_button",
+            "com.android.settings:id/button_clear_cache",
+            "com.android.settings:id/clear_button",
+        )
 
         private val _queueState = MutableStateFlow(AccessibilityQueueState())
         val queueState: StateFlow<AccessibilityQueueState> = _queueState.asStateFlow()

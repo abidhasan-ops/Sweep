@@ -7,6 +7,7 @@
 
   Inspired by SD Maid 2/SE · Built with Kotlin, Jetpack Compose, Material 3 (Dynamic Color), Room, DataStore, Shizuku & Coroutines/Flow
 
+  ![Version](https://img.shields.io/badge/Version-v1.1.0-006B5E?style=flat-square)
   ![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B%20(API%2024--37)-006B5E?style=flat-square&logo=android&logoColor=white)
   ![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
   ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square)
@@ -59,8 +60,10 @@ Switch anytime in **Setup & Settings** between **Auto (Best Available)**, **Forc
 | 4 | **Deduplicator** | Two-pass duplicate detection engine: **Pass 1** groups by exact byte size; **Pass 2** computes a fast 64 KB head/tail partial SHA-256 hash followed by full SHA-256 verification. Keeps the oldest original copy unchecked. | Full filesystem read speed across scanned media folders. |
 | 5 | **StorageAnalyzer** | Interactive drill-down disk explorer sorted by descending size with percentage bars, file counts, MIME-type category totals (Video, Images, Audio, Archives, APKs, Documents), and open/delete actions. | Browse `/` and `/data` partitions directly. |
 | 6 | **AppControl** | Searchable, filterable (`All`, `User`, `System`, `Disabled`, `Running`), sortable package manager with detail bottom sheet (UID, version, APK path, sizes) and APK export via `FileProvider`. | Silent Freeze/Enable (`pm disable-user`), Force Stop (`am force-stop`), Clear Data (`pm clear`), Silent Uninstall (`pm uninstall`). |
-| 7 | **MediaSqueezer** | Scans large JPEG/PNG/WebP photos above a configurable size threshold. Includes quality slider (50%–95%), max resolution scaling, EXIF metadata preservation (`ExifInterface`), live estimated size savings, and Replace vs. Save Copy actions. | Same high-efficiency local compression. |
+| 7 | **MediaSqueezer** | Auto-scans large JPEG/PNG/WebP photos above a configurable size threshold on entry. Includes quality slider (50%–95%), max resolution scaling, EXIF metadata preservation (`ExifInterface`), live estimated size savings, and Replace vs. Save Copy actions. | Same high-efficiency local compression. |
 | 8 | **Swiper** | Tinder-style drag-gesture media triage card deck for Camera, Screenshots, and WhatsApp/Telegram folders. **Swipe Left** = Mark for Delete, **Swipe Right** = Keep, **Swipe Up** = Skip, with Undo and batch confirmation. | Direct deletion of triaged media. |
+
+> **Transparent Error & Permission Reporting:** All scanners and `StorageStatsHelper` return structured `ScanResult` outcomes (`Success`, `PermissionMissing`, `Error`) rather than silently returning empty lists. Missing `MANAGE_EXTERNAL_STORAGE`, `PACKAGE_USAGE_STATS`, or Root/Shizuku access surfaces an inline banner with a direct button to open the right Android Settings screen.
 
 ---
 
@@ -87,7 +90,7 @@ app/src/main/java/com/example/
 ├── core/
 │   ├── privilege/               # AccessMode, RootShellSession, ShizukuBridge, PrivilegeManager
 │   ├── fs/                      # FileEntry, FileOperator (Standard, Shizuku, Root, Routing)
-│   └── utils/                   # Formatters (bytes, dates, SHA-256), StorageStatsHelper
+│   └── utils/                   # Formatters (bytes, dates, SHA-256), ScanResult, StorageStatsHelper
 ├── data/
 │   ├── db/                      # Room entities, SweepDao, SweepDatabase
 │   ├── prefs/                   # SettingsDataStore (Jetpack DataStore Preferences)
@@ -97,7 +100,7 @@ app/src/main/java/com/example/
 ├── viewmodel/                   # Dashboard, Tools, Exclusions & Setup ViewModels
 └── ui/
     ├── theme/                   # Material 3 colors, Dynamic Color, typography & shapes
-    ├── components/              # PrivilegeStatusPill, SegmentedStorageBar, dialogs, banners
+    ├── components/              # PrivilegeStatusPill, SegmentedStorageBar, ScanStatusBanner, dialogs
     ├── navigation/              # Adaptive NavigationBar / NavigationRail + NavHost
     └── screens/                 # 4 primary screens + 8 module screens
 ```
@@ -144,14 +147,16 @@ Add these secrets under **GitHub Repository → Settings → Secrets and variabl
 - Manual trigger via **Actions → Run workflow** (`workflow_dispatch`)
 
 Each run:
-1. Decodes `KEYSTORE_BASE64` into `${{ runner.temp }}/release.jks`
+1. Decodes and verifies `KEYSTORE_BASE64` via `.github/scripts/decode_keystore.py` (with whitespace/BOM sanitization, `keytool` check, alias auto-detection, and repo `debug.keystore.base64` fallback if secrets are unset/invalid)
 2. Runs `./gradlew assembleRelease --no-daemon` with `GITHUB_RUN_NUMBER` as `versionCode`
 3. Renames the output to `app-release-v<run_number>.apk`
 4. Uploads the APK as a workflow artifact and publishes a **GitHub Release** with the signed APK attached
 5. Removes the temporary keystore in `if: always()`
 
-### 3. Local Builds
-Local builds require no secrets — `app/build.gradle.kts` automatically falls back to `debug.keystore` when release signing environment variables are absent:
+### 3. Local Builds & SDK Requirements
+- **Minimum SDK**: API 24 (Android 7.0)
+- **Compile / Target SDK**: API 37 (`androidx.core:core-ktx:1.18.0` requires `minCompileSdk=36`; aligned with AGP `9.1.1` & Compose BOM `2026.06.01`)
+- Local builds require no secrets — `app/build.gradle.kts` automatically falls back to `debug.keystore` when release signing environment variables are absent:
 ```bash
 ./gradlew assembleDebug
 ./gradlew assembleRelease
@@ -181,5 +186,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
 ## Privacy & Safety
 - **Zero ads, zero analytics, zero cloud telemetry.** All scanning, hashing, compression, and exclusion rules run strictly on-device.
+- **Hardened privilege execution**: `RootShellSession` enforces strict command timeouts and resets hung shells; `ShizukuBridge` drains stdout/stderr concurrently with timeout protection to prevent deadlocks; `AppControlScanner` validates and shell-quotes every package argument via `RootShellSession.quote()`.
+- **Safe Accessibility automation**: `CacheCleanerAccessibilityService` matches case-insensitive labels across 15+ languages plus Settings view IDs while explicitly excluding **Clear storage**, **Clear data**, **Uninstall**, and **Force stop** controls.
 - **Protected root path guardrails**: `RootFileOperator` explicitly refuses deletion of critical mount points (`/`, `/system`, `/vendor`, `/data`, `/data/data`, `/storage/emulated/0`, etc.).
 - **Batch confirmation dialogs** protect every destructive cleanup action.

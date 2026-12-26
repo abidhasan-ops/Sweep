@@ -112,17 +112,35 @@ class AppControlScanner(
         }
     }
 
-    suspend fun freezeOrEnable(pkg: String, enable: Boolean): Pair<Boolean, String> {
-        val action = if (enable) "enable" else "disable-user --user 0"
-        return executePrivilegedCommand("pm $action $pkg")
+    private val packageNameRegex = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+
+    private fun quoteValidPackage(pkg: String): String? {
+        val trimmed = pkg.trim()
+        return if (packageNameRegex.matches(trimmed)) {
+            com.example.core.privilege.RootShellSession.quote(trimmed)
+        } else {
+            null
+        }
     }
 
-    suspend fun forceStop(pkg: String): Pair<Boolean, String> =
-        executePrivilegedCommand("am force-stop $pkg")
+    suspend fun freezeOrEnable(pkg: String, enable: Boolean): Pair<Boolean, String> {
+        val quoted = quoteValidPackage(pkg) ?: return false to "Invalid package name: $pkg"
+        val action = if (enable) "enable" else "disable-user --user 0"
+        return executePrivilegedCommand("pm $action $quoted")
+    }
 
-    suspend fun clearData(pkg: String): Pair<Boolean, String> =
-        executePrivilegedCommand("pm clear $pkg")
+    suspend fun forceStop(pkg: String): Pair<Boolean, String> {
+        val quoted = quoteValidPackage(pkg) ?: return false to "Invalid package name: $pkg"
+        return executePrivilegedCommand("am force-stop $quoted")
+    }
 
-    suspend fun silentUninstall(pkg: String): Pair<Boolean, String> =
-        executePrivilegedCommand("pm uninstall --user 0 $pkg")
+    suspend fun clearData(pkg: String): Pair<Boolean, String> {
+        val quoted = quoteValidPackage(pkg) ?: return false to "Invalid package name: $pkg"
+        return executePrivilegedCommand("pm clear $quoted")
+    }
+
+    suspend fun silentUninstall(pkg: String): Pair<Boolean, String> {
+        val quoted = quoteValidPackage(pkg) ?: return false to "Invalid package name: $pkg"
+        return executePrivilegedCommand("pm uninstall --user 0 $quoted")
+    }
 }

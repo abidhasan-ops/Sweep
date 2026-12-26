@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,12 @@ fun MediaSqueezerScreen(
     onCompress: (Boolean) -> Unit,
 ) {
     val selected = uiState.mediaImages.filter { it.selected }
+
+    LaunchedEffect(Unit) {
+        if (!uiState.mediaScanned && !uiState.mediaScanning) {
+            onScan()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -176,11 +183,22 @@ fun MediaSqueezerScreen(
                         }
                         Button(
                             onClick = onScan,
+                            enabled = !uiState.mediaScanning,
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Scan Large Photos")
+                            if (uiState.mediaScanning) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Scanning…")
+                            } else {
+                                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (uiState.mediaScanned) "Rescan Large Photos" else "Scan Large Photos")
+                            }
                         }
                     }
                 }

@@ -49,11 +49,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.data.db.CustomFilterEntity
 import com.example.scanner.JunkCategory
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InfoBadge
 import com.example.ui.components.ScanProgressBanner
+import com.example.ui.components.ScanStatusBanner
 import com.example.ui.components.SectionHeader
 import com.example.viewmodel.ToolsUiState
 
@@ -69,6 +72,7 @@ fun SystemCleanerScreen(
     onAddFilter: (String, String, String, String, Int, Long) -> Unit,
     onToggleFilter: (CustomFilterEntity, Boolean) -> Unit,
     onDeleteFilter: (CustomFilterEntity) -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
 ) {
     var selectedCategory by remember { mutableStateOf<JunkCategory?>(null) }
     var showAddFilter by remember { mutableStateOf(false) }
@@ -156,6 +160,16 @@ fun SystemCleanerScreen(
 
             item { ScanProgressBanner(progress = uiState.activeProgress) }
 
+            if (uiState.systemStatus != null && !uiState.activeProgress.isScanning) {
+                item {
+                    ScanStatusBanner(
+                        status = uiState.systemStatus,
+                        onOpenPermission = onOpenPermission,
+                        onRetry = onScan,
+                    )
+                }
+            }
+
             if (customFilters.isNotEmpty()) {
                 item { SectionHeader(title = "Custom Filter Rules (${customFilters.size})") }
                 items(customFilters, key = { "f_${it.id}" }) { filter ->
@@ -210,7 +224,7 @@ fun SystemCleanerScreen(
                 }
             }
 
-            if (uiState.systemScanned && uiState.junkItems.isEmpty() && !uiState.activeProgress.isScanning) {
+            if (uiState.systemScanned && uiState.junkItems.isEmpty() && !uiState.activeProgress.isScanning && uiState.systemStatus is ScanResult.Success) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Rounded.DeleteSweep,

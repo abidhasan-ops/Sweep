@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.sweepcleaner.rxkpmv"
     minSdk = 24
     targetSdk = 37
-    versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-    versionName = "1.0"
+    versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -1,6 +1,8 @@
 package com.example.scanner
 
 import com.example.core.privilege.PrivilegeManager
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.data.repo.FilterRepository
 
 data class MasterScanResults(
@@ -9,6 +11,10 @@ data class MasterScanResults(
     val junkItems: List<JunkItem> = emptyList(),
     val duplicateClusters: List<DuplicateCluster> = emptyList(),
     val scannedAtMs: Long = 0L,
+    val moduleStatuses: Map<ModuleId, ScanResult<*>> = emptyMap(),
+    val missingPermissions: Set<RequiredPermission> = emptySet(),
+    val warnings: List<String> = emptyList(),
+    val errors: List<String> = emptyList(),
 ) {
     val totalReclaimableBytes: Long
         get() = corpses.filter { it.selected }.sumOf { it.sizeBytes } +
@@ -21,6 +27,9 @@ data class MasterScanResults(
             appCaches.count { it.selected } +
             junkItems.count { it.selected } +
             duplicateClusters.sumOf { c -> c.files.count { !it.isOriginal && it.selected } }
+
+    val hasIssues: Boolean
+        get() = missingPermissions.isNotEmpty() || errors.isNotEmpty() || warnings.isNotEmpty()
 }
 
 class MasterScannerEngine(
@@ -53,34 +62,58 @@ class MasterScannerEngine(
         var caches = emptyList<AppCacheItem>()
         var junk = emptyList<JunkItem>()
         var dupes = emptyList<DuplicateCluster>()
+        val statuses = mutableMapOf<ModuleId, ScanResult<*>>()
+        val missingPerms = linkedSetOf<RequiredPermission>()
+        val warnings = mutableListOf<String>()
+        val errors = mutableListOf<String>()
         var cumulative = 0L
+
+        fun recordStatus(mod: ModuleId, result: ScanResult<*>) {
+            statuses[mod] = result
+            when (result) {
+                is ScanResult.Success -> warnings.addAll(result.warnings.map { "${mod.title}: $it" })
+                is ScanResult.PermissionMissing -> {
+                    missingPerms.addAll(result.missingPermissions)
+                    warnings.add("${mod.title}: ${result.message}")
+                }
+                is ScanResult.Error -> errors.add("${mod.title}: ${result.message}")
+            }
+        }
 
         activeList.forEachIndexed { idx, mod ->
             val base = idx.toFloat() / activeList.size
             val span = 1f / activeList.size
             when (mod) {
                 ModuleId.CORPSE_FINDER -> {
-                    corpses = corpseFinder.scan { path, frac, bytes ->
+                    val res = corpseFinder.scan { path, frac, bytes ->
                         onProgress(ScanProgress(true, mod.title, path, base + frac * span, cumulative + bytes))
                     }
+                    recordStatus(mod, res)
+                    corpses = res.valueOrNull().orEmpty()
                     cumulative += corpses.sumOf { it.sizeBytes }
                 }
                 ModuleId.APP_CLEANER -> {
-                    caches = appCleaner.scan(includeSystemAppsCache) { path, frac, bytes ->
+                    val res = appCleaner.scan(includeSystemAppsCache) { path, frac, bytes ->
                         onProgress(ScanProgress(true, mod.title, path, base + frac * span, cumulative + bytes))
                     }
+                    recordStatus(mod, res)
+                    caches = res.valueOrNull().orEmpty()
                     cumulative += caches.sumOf { it.cacheBytes }
                 }
                 ModuleId.SYSTEM_CLEANER -> {
-                    junk = systemCleaner.scan { path, frac, bytes ->
+                    val res = systemCleaner.scan { path, frac, bytes ->
                         onProgress(ScanProgress(true, mod.title, path, base + frac * span, cumulative + bytes))
                     }
+                    recordStatus(mod, res)
+                    junk = res.valueOrNull().orEmpty()
                     cumulative += junk.sumOf { it.sizeBytes }
                 }
                 ModuleId.DEDUPLICATOR -> {
-                    dupes = deduplicator.scan { path, frac, bytes ->
+                    val res = deduplicator.scan { path, frac, bytes ->
                         onProgress(ScanProgress(true, mod.title, path, base + frac * span, cumulative + bytes))
                     }
+                    recordStatus(mod, res)
+                    dupes = res.valueOrNull().orEmpty()
                     cumulative += dupes.sumOf { it.reclaimableBytes }
                 }
                 else -> Unit
@@ -94,6 +127,10 @@ class MasterScannerEngine(
             junkItems = junk,
             duplicateClusters = dupes,
             scannedAtMs = System.currentTimeMillis(),
+            moduleStatuses = statuses,
+            missingPermissions = missingPerms,
+            warnings = warnings,
+            errors = errors,
         )
     }
 
@@ -102,14 +139,14 @@ class MasterScannerEngine(
         var totalItems = 0
         var totalBytes = 0L
 
-        val (cCount, cBytes) = corpseFinder.clean(results.corpses)
-        totalItems += cCount; totalBytes += cBytes
+        val cOutcome = corpseFinder.clean(results.corpses)
+        totalItems += cOutcome.deletedCount; totalBytes += cOutcome.reclaimedBytes
 
-        val (aCount, aBytes) = appCleaner.cleanDirect(results.appCaches)
-        totalItems += aCount; totalBytes += aBytes
+        val aOutcome = appCleaner.cleanDirect(results.appCaches)
+        totalItems += aOutcome.deletedCount; totalBytes += aOutcome.reclaimedBytes
 
-        val (sCount, sBytes) = systemCleaner.clean(results.junkItems)
-        totalItems += sCount; totalBytes += sBytes
+        val sOutcome = systemCleaner.clean(results.junkItems)
+        totalItems += sOutcome.deletedCount; totalBytes += sOutcome.reclaimedBytes
 
         val (dCount, dBytes) = deduplicator.clean(results.duplicateClusters)
         totalItems += dCount; totalBytes += dBytes

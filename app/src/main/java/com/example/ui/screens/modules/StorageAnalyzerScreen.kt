@@ -19,10 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,10 +48,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.utils.Formatters
+import com.example.core.utils.RequiredPermission
+import com.example.core.utils.ScanResult
 import com.example.scanner.AnalyzerEntry
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InfoBadge
+import com.example.ui.components.ScanStatusBanner
 import com.example.viewmodel.ToolsUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,11 +66,12 @@ fun StorageAnalyzerScreen(
     onOpenPath: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onDeleteEntry: (String) -> Unit,
+    onOpenPermission: (RequiredPermission) -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<AnalyzerEntry?>(null) }
 
     LaunchedEffect(Unit) {
-        if (uiState.analyzerSnapshot == null && roots.isNotEmpty()) {
+        if (uiState.analyzerSnapshot == null && uiState.analyzerStatus == null && roots.isNotEmpty()) {
             onOpenPath(roots.first().first)
         }
     }
@@ -160,15 +164,30 @@ fun StorageAnalyzerScreen(
                         CircularProgressIndicator()
                     }
                 }
-            } else if (snapshot != null && snapshot.entries.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        icon = Icons.Rounded.PieChart,
-                        title = "Directory empty or restricted",
-                        description = "Grant All Files Access or Root/Shizuku to browse protected paths.",
-                    )
+            } else {
+                if (uiState.analyzerStatus != null) {
+                    item {
+                        ScanStatusBanner(
+                            status = uiState.analyzerStatus,
+                            onOpenPermission = onOpenPermission,
+                            onRetry = {
+                                val target = snapshot?.currentPath ?: roots.firstOrNull()?.first
+                                if (target != null) onOpenPath(target)
+                            },
+                        )
+                    }
                 }
-            } else if (snapshot != null) {
+                if (snapshot != null && snapshot.entries.isEmpty() && uiState.analyzerStatus is ScanResult.Success) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Rounded.PieChart,
+                            title = "Directory is empty",
+                            description = "No files or subdirectories were found in ${snapshot.currentPath}.",
+                        )
+                    }
+                }
+            }
+            if (!uiState.analyzerLoading && snapshot != null && snapshot.entries.isNotEmpty()) {
                 items(snapshot.entries, key = { it.path }) { entry ->
                     Card(
                         onClick = {
@@ -209,7 +228,7 @@ fun StorageAnalyzerScreen(
                                 )
                                 if (!entry.isDirectory) {
                                     IconButton(onClick = { onOpenFile(entry.path) }) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open file", modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open file", modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 IconButton(onClick = { pendingDelete = entry }) {
