@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sweep</string>
+    <string name="accessibility_service_label">Sweep Cache Cleaner</string>
+    <string name="accessibility_service_description">Automates tapping Storage &amp; cache and Clear cache inside Android App Info screens in Non-Root mode. No personal data is read, stored, or transmitted.</string>
+    <string name="notification_channel_name">Scheduled Maintenance</string>
+    <string name="notification_channel_desc">Notifications for automated background scans and cache clean reminders.</string>
+    <string name="notification_clean_title">Sweep Maintenance Ready</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_exclusions">Exclusions</string>
+    <string name="nav_setup">Setup</string>
+    <string name="mode_root_active">ROOT ACTIVE</string>
+    <string name="mode_shizuku_active">NON-ROOT • SHIZUKU</string>
+    <string name="mode_standard_active">NON-ROOT • STANDARD</string>
+</resources>

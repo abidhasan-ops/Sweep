@@ -1,0 +1,6 @@
+{
+  "name": "Sweep",
+  "description": "Dual-mode root and non-root Android system maintenance and storage cleaning utility inspired by SD Maid 2/SE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
