@@ -1,4 +1,4 @@
-name: Build & Publish Signed Release APK
+name: Build and Release APK
 
 on:
   push:
@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-release:
     runs-on: ubuntu-latest
@@ -18,6 +22,46 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve version and APK name
+        id: version
+        shell: bash
+        run: |
+          VERSION_NAME="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not read versionName from app/build.gradle.kts"
+            exit 1
+          fi
+
+          # Strip any accidental "debug" marker from the version string
+          CLEAN_VERSION="$(echo "$VERSION_NAME" | sed -E 's/[-_.]?debug//Ig')"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_NAME="Sweep ${RELEASE_TAG}"
+            APK_NAME="Sweep-${RELEASE_TAG}.apk"
+            ARTIFACT_NAME="Sweep-${RELEASE_TAG}"
+          else
+            RELEASE_TAG="v${CLEAN_VERSION}-build.${GITHUB_RUN_NUMBER}"
+            RELEASE_NAME="Sweep v${CLEAN_VERSION} (Build ${GITHUB_RUN_NUMBER})"
+            APK_NAME="Sweep-v${CLEAN_VERSION}-build.${GITHUB_RUN_NUMBER}.apk"
+            ARTIFACT_NAME="Sweep-v${CLEAN_VERSION}-build.${GITHUB_RUN_NUMBER}"
+          fi
+
+          if echo "$APK_NAME" | grep -qi "debug"; then
+            echo "::error::Resolved APK filename must not contain 'debug': $APK_NAME"
+            exit 1
+          fi
+
+          {
+            echo "version_name=$CLEAN_VERSION"
+            echo "release_tag=$RELEASE_TAG"
+            echo "release_name=$RELEASE_NAME"
+            echo "apk_name=$APK_NAME"
+            echo "artifact_name=$ARTIFACT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release_tag=$RELEASE_TAG, apk_name=$APK_NAME"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -31,7 +75,7 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Decode persistent release keystore
+      - name: Prepare release keystore
         id: decode_keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -43,7 +87,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build signed release APK
+      - name: Build release APK
         env:
           KEYSTORE_PATH: ${{ steps.decode_keystore.outputs.keystore_path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -52,33 +96,44 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Rename release APK
-        id: rename_apk
+      - name: Package versioned release APK
+        shell: bash
         run: |
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_NAME="app-release-v${{ github.run_number }}.apk"
-          if [ ! -f "$APK_SRC" ]; then
-            echo "::error::Expected APK not found at $APK_SRC"
+          APK_DIR="app/build/outputs/apk/release"
+          if [ -f "$APK_DIR/app-release.apk" ]; then
+            APK_SRC="$APK_DIR/app-release.apk"
+          else
+            APK_SRC="$(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' ! -iname '*debug*' ! -iname '*unsigned*' | head -n1)"
+          fi
+
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "::error::No signed release APK found in $APK_DIR"
+            ls -la "$APK_DIR" || true
             exit 1
           fi
-          cp "$APK_SRC" "$APK_NAME"
-          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh "$APK_NAME"
+
+          APK_NAME="${{ steps.version.outputs.apk_name }}"
+          mkdir -p dist
+          cp "$APK_SRC" "dist/$APK_NAME"
+
+          ls -lh "dist/$APK_NAME"
+          sha256sum "dist/$APK_NAME"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-release-v${{ github.run_number }}
-          path: ${{ steps.rename_apk.outputs.apk_name }}
+          name: ${{ steps.version.outputs.artifact_name }}
+          path: dist/${{ steps.version.outputs.apk_name }}
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: Sweep Release v${{ github.run_number }}
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          name: ${{ steps.version.outputs.release_name }}
           generate_release_notes: true
           make_latest: true
-          files: ${{ steps.rename_apk.outputs.apk_name }}
+          files: dist/${{ steps.version.outputs.apk_name }}
 
       - name: Clean up temporary keystore
         if: always()
